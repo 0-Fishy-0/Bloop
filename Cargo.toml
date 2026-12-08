@@ -1,0 +1,12 @@
+[package]
+name = "bloop"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+async-channel = "2.5.0"
+emojis = "0.9.1"
+gtk4 = "0.11.5"
+gtk4-layer-shell = "0.9.0"
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"
