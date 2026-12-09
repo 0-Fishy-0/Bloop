@@ -48,7 +48,14 @@ const DEFAULT_CONFIG: &str = r#"# Bloop settings. Changes apply the next time yo
 # Skin tone for emojis that support one:
 # default, light, medium-light, medium, medium-dark, dark
 skin_tone = "default"
+
+# Theme: a built-in (dark, light) or a file in ~/.config/bloop/themes/<name>.toml
+theme = "dark"
 "#;
+
+// Built-in themes live inside the binary, in the same format as user theme files
+const THEME_DARK: &str = include_str!("themes/dark.toml");
+const THEME_LIGHT: &str = include_str!("themes/light.toml");
 
 #[derive(serde::Deserialize, Clone, Copy, Default, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -75,18 +82,32 @@ impl ToneSetting {
     }
 }
 
-#[derive(serde::Deserialize, Default)]
+#[derive(serde::Deserialize)]
 #[serde(default)]
 struct Config {
     skin_tone: ToneSetting,
+    theme: String,
 }
 
-fn config_path() -> Option<PathBuf> {
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            skin_tone: ToneSetting::default(),
+            theme: "dark".to_string(),
+        }
+    }
+}
+
+fn config_dir() -> Option<PathBuf> {
     let base = env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("bloop").join("config.toml"))
+    Some(base.join("bloop"))
+}
+
+fn config_path() -> Option<PathBuf> {
+    Some(config_dir()?.join("config.toml"))
 }
 
 // A missing or broken file just means default settings
@@ -120,6 +141,73 @@ fn ensure_config_file() {
     let _ = fs::write(path, DEFAULT_CONFIG);
 }
 
+// First run: put the built-in themes in the themes folder as editable examples
+fn ensure_themes_dir() {
+    let Some(dir) = config_dir().map(|d| d.join("themes")) else {
+        return;
+    };
+    if dir.exists() {
+        return;
+    }
+    if fs::create_dir_all(&dir).is_ok() {
+        let _ = fs::write(dir.join("dark.toml"), THEME_DARK);
+        let _ = fs::write(dir.join("light.toml"), THEME_LIGHT);
+    }
+}
+
+// Your file in the themes folder wins; otherwise use a built-in
+fn theme_text(name: &str) -> Option<String> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.starts_with('.') {
+        return None;
+    }
+    if let Some(dir) = config_dir() {
+        let path = dir.join("themes").join(format!("{name}.toml"));
+        if let Ok(text) = fs::read_to_string(path) {
+            return Some(text);
+        }
+    }
+    match name {
+        "dark" => Some(THEME_DARK.to_string()),
+        "light" => Some(THEME_LIGHT.to_string()),
+        _ => None,
+    }
+}
+
+// Turn a theme file (key = "value" lines) into CSS variables on the window
+fn theme_to_css(text: &str) -> String {
+    let Ok(table) = toml::from_str::<std::collections::BTreeMap<String, String>>(text) else {
+        eprintln!("Bad theme file: expected key = \"value\" lines");
+        return String::new();
+    };
+
+    let mut css = String::from("window.bloop {\n");
+    for (key, value) in table {
+        let key_ok = !key.is_empty()
+            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        let value_ok = !value.contains(|c: char| matches!(c, ';' | '{' | '}'));
+        if key_ok && value_ok {
+            css.push_str(&format!("  --{key}: {value};\n"));
+        }
+    }
+    css.push_str("}\n");
+    css
+}
+
+fn theme_css_for(name: &str) -> String {
+    match theme_text(name) {
+        Some(text) => theme_to_css(&text),
+        None => {
+            eprintln!("Unknown theme \"{name}\", using the default colors");
+            String::new()
+        }
+    }
+}
+
+fn read_user_css() -> String {
+    config_dir()
+        .and_then(|d| fs::read_to_string(d.join("style.css")).ok())
+        .unwrap_or_default()
+}
 
 fn acquire_instance() -> io::Result<Option<(UnixListener, PathBuf)>> {
     let runtime_dir = env::var_os("XDG_RUNTIME_DIR")
@@ -293,19 +381,72 @@ fn main() -> gtk::glib::ExitCode {
     exit_code
 }
 
-fn load_css() {
+// The CSS providers that can change while Bloop runs
+struct Styles {
+    theme: gtk::CssProvider,
+    user: gtk::CssProvider,
+    theme_css: String,
+    user_css: String,
+}
+
+impl Styles {
+    // Re-read the theme and style.css; only reload what actually changed
+    fn reload(&mut self, theme_name: &str) {
+        let theme_css = theme_css_for(theme_name);
+        if theme_css != self.theme_css {
+            self.theme.load_from_data(&theme_css);
+            self.theme_css = theme_css;
+        }
+
+        let user_css = read_user_css();
+        if user_css != self.user_css {
+            self.user.load_from_data(&user_css);
+            self.user_css = user_css;
+        }
+    }
+}
+
+fn load_css(config: &Config) -> Styles {
     // Pin GTK's built-in theme so the global theme doesn't leak in
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_theme_name(Some("Default"));
     }
 
-    let provider = gtk::CssProvider::new();
-    provider.load_from_data(include_str!("style.css"));
+    let display = gtk::gdk::Display::default().expect("no display");
+
+    // 1. Base: layout, shapes and fallback colors, baked into the binary
+    let base = gtk::CssProvider::new();
+    base.load_from_data(include_str!("style.css"));
     gtk::style_context_add_provider_for_display(
-        &gtk::gdk::Display::default().expect("no display"),
-        &provider,
+        &display,
+        &base,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+
+    // 2. Theme colors (a built-in or a file from ~/.config/bloop/themes/)
+    let theme = gtk::CssProvider::new();
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &theme,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+    );
+
+    // 3. Your own style.css, loaded last so it wins
+    let user = gtk::CssProvider::new();
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &user,
+        gtk::STYLE_PROVIDER_PRIORITY_USER,
+    );
+
+    let mut styles = Styles {
+        theme,
+        user,
+        theme_css: String::new(),
+        user_css: String::new(),
+    };
+    styles.reload(&config.theme);
+    styles
 }
 
 // Copy text, then paste it into whichever window gets focus back
@@ -476,6 +617,7 @@ struct View {
     current: Rc<Cell<usize>>,
     recents: Rc<RefCell<Vec<String>>>,
     tone: Rc<Cell<emojis::SkinTone>>,
+    styles: Rc<RefCell<Styles>>,
 }
 
 impl View {
@@ -528,9 +670,12 @@ impl View {
         self.refresh();
     }
 
-    // Re-read config.toml; only redraw if the skin tone changed
+    // Re-read config.toml: restyle if the theme changed, redraw if the skin tone changed
     fn reload_config(&self) {
-        let tone = load_config().skin_tone.to_skin_tone();
+        let config = load_config();
+        self.styles.borrow_mut().reload(&config.theme);
+
+        let tone = config.skin_tone.to_skin_tone();
         if tone != self.tone.get() {
             self.tone.set(tone);
             self.refresh();
@@ -539,8 +684,10 @@ impl View {
 }
 
 fn build_ui(app: &gtk::Application, command_rx: async_channel::Receiver<AppCommand>) {
-    load_css();
     ensure_config_file();
+    ensure_themes_dir();
+    let config = load_config();
+    let styles = Rc::new(RefCell::new(load_css(&config)));
 
     let window = gtk::ApplicationWindow::builder()
         .application(app)
@@ -598,7 +745,8 @@ fn build_ui(app: &gtk::Application, command_rx: async_channel::Receiver<AppComma
         cells: Rc::new(cell_list),
         current: Rc::new(Cell::new(start)),
         recents: recents.clone(),
-        tone: Rc::new(Cell::new(load_config().skin_tone.to_skin_tone())),
+        tone: Rc::new(Cell::new(config.skin_tone.to_skin_tone())),
+        styles: styles.clone(),
     };
     view.refresh();
 

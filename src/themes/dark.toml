@@ -1,0 +1,7 @@
+# Bloop theme. Each key becomes a CSS variable (bg -> --bg) used by style.css.
+bg = "#1e1e2e"
+fg = "#cdd6f4"
+accent = "#89b4fa"
+entry-bg = "#313244"
+radius = "16px"
+entry-radius = "10px"
