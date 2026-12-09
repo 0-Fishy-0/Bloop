@@ -82,6 +82,16 @@ impl ToneSetting {
     }
 }
 
+// (value in config.toml, label in the settings page, setting)
+const TONES: [(&str, &str, ToneSetting); 6] = [
+    ("default", "Default 👋", ToneSetting::Default),
+    ("light", "Light 👋🏻", ToneSetting::Light),
+    ("medium-light", "Medium-light 👋🏼", ToneSetting::MediumLight),
+    ("medium", "Medium 👋🏽", ToneSetting::Medium),
+    ("medium-dark", "Medium-dark 👋🏾", ToneSetting::MediumDark),
+    ("dark", "Dark 👋🏿", ToneSetting::Dark),
+];
+
 #[derive(serde::Deserialize)]
 #[serde(default)]
 struct Config {
@@ -209,6 +219,81 @@ fn read_user_css() -> String {
         .unwrap_or_default()
 }
 
+// Change one key in config.toml in place, so your comments survive
+fn save_setting(key: &str, value: &str) {
+    let Some(path) = config_path() else {
+        return;
+    };
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    // A broken file is left alone rather than overwritten
+    let mut doc = match text.parse::<toml_edit::DocumentMut>() {
+        Ok(doc) => doc,
+        Err(e) => {
+            eprintln!("Can't save setting, {} is broken: {e}", path.display());
+            return;
+        }
+    };
+    doc[key] = toml_edit::value(value);
+    let _ = fs::write(path, doc.to_string());
+}
+
+// Built-in themes first, then any .toml files in the themes folder
+fn theme_names() -> Vec<String> {
+    let mut names: Vec<String> = vec!["dark".to_string(), "light".to_string()];
+    if let Some(dir) = config_dir().map(|d| d.join("themes")) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+                    continue;
+                }
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if !names.iter().any(|n| n == stem) {
+                        names.push(stem.to_string());
+                    }
+                }
+            }
+        }
+    }
+    names[2..].sort();
+    names
+}
+
+// One line on the settings page: label on the left, control on the right
+fn settings_row(label: &str, control: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let name = gtk::Label::new(Some(label));
+    name.set_xalign(0.0);
+    name.set_hexpand(true);
+    row.append(&name);
+    row.append(control);
+    row
+}
+
+// The popup list is a Popover living inside the DropDown widget
+fn dropdown_popover(dd: &gtk::DropDown) -> Option<gtk::Popover> {
+    let mut child = dd.first_child();
+    while let Some(w) = child {
+        if let Ok(popover) = w.clone().downcast::<gtk::Popover>() {
+            return Some(popover);
+        }
+        child = w.next_sibling();
+    }
+    None
+}
+fn find_list_view(w: &gtk::Widget) -> Option<gtk::ListView> {
+    if let Some(list) = w.downcast_ref::<gtk::ListView>() {
+        return Some(list.clone());
+    }
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_list_view(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
 fn acquire_instance() -> io::Result<Option<(UnixListener, PathBuf)>> {
     let runtime_dir = env::var_os("XDG_RUNTIME_DIR")
         .ok_or_else(|| io::Error::new(
@@ -394,13 +479,13 @@ impl Styles {
     fn reload(&mut self, theme_name: &str) {
         let theme_css = theme_css_for(theme_name);
         if theme_css != self.theme_css {
-            self.theme.load_from_data(&theme_css);
+            self.theme.load_from_string(&theme_css);
             self.theme_css = theme_css;
         }
 
         let user_css = read_user_css();
         if user_css != self.user_css {
-            self.user.load_from_data(&user_css);
+            self.user.load_from_string(&user_css);
             self.user_css = user_css;
         }
     }
@@ -416,7 +501,7 @@ fn load_css(config: &Config) -> Styles {
 
     // 1. Base: layout, shapes and fallback colors, baked into the binary
     let base = gtk::CssProvider::new();
-    base.load_from_data(include_str!("style.css"));
+    base.load_from_string(include_str!("style.css"));
     gtk::style_context_add_provider_for_display(
         &display,
         &base,
@@ -799,7 +884,141 @@ fn build_ui(app: &gtk::Application, command_rx: async_channel::Receiver<AppComma
     root.append(&cat_row);
     root.append(&scroller);
     root.append(&tray_row);
-    window.set_child(Some(&root));
+    // ---------- settings page (Ctrl+,) ----------
+    let tone_labels: Vec<&str> = TONES.iter().map(|t| t.1).collect();
+    let tone_dd = gtk::DropDown::from_strings(&tone_labels);
+    tone_dd.add_css_class("bloop-btn");
+
+    let theme_dd = gtk::DropDown::from_strings(&[]);
+    theme_dd.add_css_class("bloop-btn");
+
+    let clear_btn = gtk::Button::with_label("Clear recents");
+    clear_btn.add_css_class("bloop-btn");
+
+    // True while we set the dropdowns ourselves, so that doesn't count as the user changing them
+    let syncing = Rc::new(Cell::new(false));
+
+    // Fill the controls from config.toml (called every time the page opens)
+    let sync = {
+        let tone_dd = tone_dd.clone();
+        let theme_dd = theme_dd.clone();
+        let clear_btn = clear_btn.clone();
+        let recents = recents.clone();
+        let syncing = syncing.clone();
+        move || {
+            let config = load_config();
+            syncing.set(true);
+
+            // A fresh model rebuilds the popup list and drops the focus/highlight it was holding on to
+            let tone_labels: Vec<&str> = TONES.iter().map(|t| t.1).collect();
+            tone_dd.set_model(Some(&gtk::StringList::new(&tone_labels)));
+
+            let tone_index = TONES
+                .iter()
+                .position(|t| t.2 == config.skin_tone)
+                .unwrap_or(0);
+            tone_dd.set_selected(tone_index as u32);
+
+            let mut names = theme_names();
+            if !names.contains(&config.theme) {
+                names.push(config.theme.clone());
+            }
+            let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+            theme_dd.set_model(Some(&gtk::StringList::new(&refs)));
+            let theme_index = names.iter().position(|n| *n == config.theme).unwrap_or(0);
+            theme_dd.set_selected(theme_index as u32);
+
+            clear_btn.set_label("Clear recents");
+            clear_btn.set_sensitive(!recents.borrow().is_empty());
+            syncing.set(false);
+        }
+    };
+    sync();
+    // When a popup opens, select and focus the ticked option, not whatever it held last time
+    for dd in [&tone_dd, &theme_dd] {
+        if let Some(popover) = dropdown_popover(dd) {
+            let dd = dd.clone();
+            popover.connect_map(move |p| {
+                let dd = dd.clone();
+                let p = p.clone();
+                gtk::glib::idle_add_local_once(move || {
+                    if let Some(list) = find_list_view(p.upcast_ref::<gtk::Widget>()) {
+                        list.scroll_to(
+                            dd.selected(),
+                            gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT,
+                            None,
+                        );
+                    }
+                });
+            });
+        }
+    }
+    let view_tone = view.clone();
+    let syncing_tone = syncing.clone();
+    tone_dd.connect_selected_notify(move |dd| {
+        if syncing_tone.get() {
+            return;
+        }
+        let Some((key, _, tone)) = TONES.get(dd.selected() as usize) else {
+            return;
+        };
+        save_setting("skin_tone", key);
+        view_tone.tone.set(tone.to_skin_tone());
+        view_tone.refresh();
+    });
+
+    let view_theme = view.clone();
+    let syncing_theme = syncing.clone();
+    theme_dd.connect_selected_notify(move |dd| {
+        if syncing_theme.get() {
+            return;
+        }
+        let Some(item) = dd.selected_item().and_downcast::<gtk::StringObject>() else {
+            return;
+        };
+        let name = item.string().to_string();
+        save_setting("theme", &name);
+        view_theme.styles.borrow_mut().reload(&name);
+    });
+
+    let view_clear = view.clone();
+    let tone_for_focus = tone_dd.clone();
+    clear_btn.connect_clicked(move |btn| {
+        view_clear.recents.borrow_mut().clear();
+        save_recents(&[]);
+        view_clear.reset();
+        btn.set_label("Cleared ✓");
+        btn.set_sensitive(false);
+        tone_for_focus.grab_focus();
+    });
+
+    let settings = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    settings.set_margin_top(20);
+    settings.set_margin_bottom(12);
+    settings.set_margin_start(20);
+    settings.set_margin_end(20);
+
+    let title = gtk::Label::new(Some("Settings"));
+    title.set_xalign(0.0);
+    title.add_css_class("bloop-settings-title");
+    settings.append(&title);
+    settings.append(&settings_row("Skin tone", &tone_dd));
+    settings.append(&settings_row("Theme", &theme_dd));
+    settings.append(&settings_row("Recent emojis", &clear_btn));
+
+    let hint = gtk::Label::new(Some("Esc to go back"));
+    hint.set_xalign(0.0);
+    hint.set_vexpand(true);
+    hint.set_valign(gtk::Align::End);
+    hint.add_css_class("bloop-settings-hint");
+    settings.append(&hint);
+
+    // The whole overlay swaps between the picker and the settings
+    let stack = gtk::Stack::new();
+    stack.add_named(&root, Some("main"));
+    stack.add_named(&settings, Some("settings"));
+    stack.set_visible_child_name("main");
+    window.set_child(Some(&stack));
 
     // Re-filter the grid as you type
     let view_s = view.clone();
@@ -850,7 +1069,31 @@ fn build_ui(app: &gtk::Application, command_rx: async_channel::Receiver<AppComma
     let tray_scroller_k = tray_scroller.clone();
     let tray_row_k = tray_row.clone();
     let tray_count_k = tray_count.clone();
+    let stack_k = stack.clone();
+    let tone_k = tone_dd.clone();
+    let sync_k = sync.clone();
     key.connect_key_pressed(move |_, keyval, _, state| {
+        // On the settings page: Esc or Ctrl+, goes back, everything else is left to the page
+        if stack_k.visible_child_name().as_deref() == Some("settings") {
+            let ctrl_comma = state.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                && keyval == gtk::gdk::Key::comma;
+            if keyval == gtk::gdk::Key::Escape || ctrl_comma {
+                stack_k.set_visible_child_name("main");
+                search_k.grab_focus();
+                return gtk::glib::Propagation::Stop;
+            }
+            return gtk::glib::Propagation::Proceed;
+        }
+
+        // Ctrl+, opens the settings page
+        if state.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+            && keyval == gtk::gdk::Key::comma
+        {
+            sync_k();
+            stack_k.set_visible_child_name("settings");
+            tone_k.grab_focus();
+            return gtk::glib::Propagation::Stop;
+        }
         // Esc hides (and the strip is thrown away)
         if keyval == gtk::gdk::Key::Escape {
             win.set_visible(false);
@@ -978,6 +1221,8 @@ fn build_ui(app: &gtk::Application, command_rx: async_channel::Receiver<AppComma
     let tray_row_r = tray_row.clone();
     let tray_count_r = tray_count.clone();
     window.connect_hide(move |_| {
+        let stack_r = stack.clone();
+        stack_r.set_visible_child_name("main");
         tray_r.borrow_mut().clear();
         refresh_tray(&tray_flow_r, &tray_scroller_r, &tray_row_r, &tray_count_r, &[]);
         view_r.reset();

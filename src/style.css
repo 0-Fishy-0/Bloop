@@ -1,53 +1,97 @@
 /* Default styles */
+*,
+*:hover,
+* :focus, *:focus-visible, *:focus-within {
+  outline: none;
+  margin: none;
+  padding: none;
+  box-sizing: border-box;
+}
 
 window.bloop {
-  --bg: #1e1e2e;
-  --fg: #cdd6f4;
-  --accent: #89b4fa;
-  --entry-bg: #313244;
-  --radius: 16px;
-  --entry-radius: 10px;
+  --bg: #1c1c1f;
+  --surface: #28282c;
+  --surface-hover: #343439;
+  --border: #3b3b41;
+  --fg: #e6e6e9;
+  --fg-muted: #8e8e96;
+  --accent: #5b9dff;
+  --accent-fg: #0f1115;
+  --radius-lg: 16px;
+  --radius-md: 10px;
+  --radius-sm: 8px;
 
   background-color: var(--bg);
   color: var(--fg);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
 }
+
+/* ---------- search ---------- */
 
 .bloop-search {
-  background-color: var(--entry-bg);
+  background-color: var(--surface);
   color: var(--fg);
   border: 1px solid transparent;
-  border-radius: var(--entry-radius);
+  border-radius: var(--radius-md);
   padding: 8px 10px;
   box-shadow: none;
-}
 
-.bloop-search:focus-within {
-  border-color: var(--accent);
-  outline: none;
+  &:focus-within {
+    border-color: var(--accent);
+  }
 }
 
 .bloop-search image {
-  color: var(--fg);
+  color: var(--fg-muted);
+
+  &:hover, &:active {
+    color: var(--accent);
+  }
 }
 
-.bloop-search image:hover,
-.bloop-search image:active {
-  color: var(--accent);
+/* ---------- categories ---------- */
+
+.bloop-cats {
+  margin-top: 2px;
 }
+
+.bloop-cat {
+  font-size: 20px;
+  padding: 4px 0;
+  border-radius: var(--radius-md);
+  border-bottom: 2px solid transparent;
+
+  &:hover {
+    background-color: var(--surface);
+  }
+}
+
+.bloop-cat-active {
+  background-color: var(--surface-hover);
+  border-bottom-color: var(--accent);
+}
+
+/* ---------- emoji grid ---------- */
+
+.bloop-grid flowboxchild {
+  border-radius: var(--radius-md);
+  border: 2px solid transparent;
+}
+.bloop-grid flowboxchild:hover {
+  background-color: var(--surface);
+}
+.bloop-grid flowboxchild:selected {
+  background-color: var(--surface-hover);
+  border-color: var(--accent);
+}
+
 .bloop-emoji {
   font-size: 26px;
   padding: 6px;
 }
 
-.bloop-grid flowboxchild {
-  border-radius: var(--entry-radius);
-}
+/* ---------- scrollbar ---------- */
 
-.bloop-grid flowboxchild:hover,
-.bloop-grid flowboxchild:selected {
-  background-color: var(--entry-bg);
-}
 scrollbar {
   background: transparent;
   border: none;
@@ -59,7 +103,7 @@ scrollbar trough {
 }
 
 scrollbar slider {
-  background-color: var(--entry-bg);
+  background-color: var(--surface-hover);
   border-radius: 8px;
   min-width: 6px;
   min-height: 40px;
@@ -70,8 +114,10 @@ scrollbar slider:hover {
   background-color: var(--accent);
 }
 
+/* ---------- strip ---------- */
+
 .bloop-tray {
-  border-top: 1px solid var(--entry-bg);
+  border-top: 1px solid var(--border);
   padding-top: 6px;
 }
 
@@ -81,7 +127,7 @@ scrollbar slider:hover {
 }
 
 .bloop-tray flowboxchild {
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
 }
 
 .bloop-tray flowboxchild:hover {
@@ -89,27 +135,68 @@ scrollbar slider:hover {
 }
 
 .bloop-tray-count {
-  font-size: 11px;
-  color: alpha(var(--fg), 0.65);
-  padding: 3px 7px;
+  font-size: 12px;
+  color: var(--fg-muted);
+  padding: 3px 6px;
   min-width: 34px;
 }
-.bloop-cats {
-  margin-top: 2px;
+
+/* ---------- settings ---------- */
+
+.bloop-settings-title {
+  font-size: 18px;
+  font-weight: bold;
 }
 
-.bloop-cat {
-  font-size: 20px;
-  padding: 4px 0;
-  border-radius: var(--entry-radius);
-  border-bottom: 2px solid transparent;
+.bloop-settings-hint {
+  font-size: 12px;
+  color: var(--fg-muted);
 }
 
-.bloop-cat:hover {
-  background-color: var(--entry-bg);
+button.bloop-btn,
+dropdown.bloop-btn > button {
+  background-image: none;
+  background-color: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: none;
+  padding: 6px 12px;
 }
 
-.bloop-cat-active {
-  background-color: var(--entry-bg);
-  border-bottom-color: var(--accent);
+button.bloop-btn:hover,
+dropdown.bloop-btn > button:hover,
+button.bloop-btn:focus-visible,
+dropdown.bloop-btn > button:focus-visible {
+  background-color: var(--surface-hover);
+  border-color: var(--accent);
+  outline: none;
+}
+
+button.bloop-btn:active,
+dropdown.bloop-btn > button:active {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+button.bloop-btn:disabled {
+  opacity: 0.4;
+}
+
+popover.background > contents {
+  background-color: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: none;
+}
+
+popover listview {
+  background: transparent;
+}
+
+popover listview > row:hover,
+popover listview > row:selected {
+  background-color: var(--surface-hover);
 }

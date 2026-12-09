@@ -2,11 +2,17 @@
 name = "bloop"
 version = "0.1.0"
 edition = "2024"
+description = "A fast, lightweight emoji picker for Wayland"
+license = "MIT"
+rust-version = "1.85"
+readme = "README.md"
+repository = "https://github.com/0-Fishy-0/Bloop"
 
 [dependencies]
 async-channel = "2.5.0"
 emojis = "0.9.1"
-gtk4 = "0.11.5"
+gtk4 = { version = "0.11.5", features = ["v4_12"] }
 gtk4-layer-shell = "0.9.0"
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.2.3"
+toml_edit = "0.25.21"
