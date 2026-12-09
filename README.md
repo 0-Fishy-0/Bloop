@@ -132,7 +132,8 @@ radius-sm = "8px"
 
 Values must be strings. Any key you leave out falls back to the default dark color.
 
-#### For more control, put CSS in `~/.config/bloop/style.css`. It loads last and overrides everything else.
+> [!TIP]
+> For more control, put CSS in `~/.config/bloop/style.css`. It loads last and overrides everything else.
 
 ## Troubleshooting
 
